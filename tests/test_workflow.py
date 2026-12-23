@@ -1,0 +1,214 @@
+"""pytest 단위 테스트 (네트워크/실제 API 호출 없음)."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.ai_service import AIService, DEFAULT_TEXT_MODELS, parse_summary_response
+from src.notion_service import NotionService
+from src.rss_fetcher import Article, filter_and_sort, make_dedup_key, matches_topic
+from src.utils import RetryExhaustedError, mask_secrets, retry
+
+FAKE_DB_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+
+def make_article(title: str, link: str, guid: str | None = None, hour: int = 0, summary: str = "") -> Article:
+    return Article(
+        title=title, link=link, summary=summary,
+        published=datetime(2026, 12, 22, hour, tzinfo=timezone.utc),
+        guid=guid, source="test", dedup_key=make_dedup_key(guid, link),
+    )
+
+
+# 1. 영문 단어 경계 정규식 -----------------------------------------------------
+class TestKeywordFilter:
+    @pytest.mark.parametrize("text", [
+        "New AI chip announced",
+        "ai startups raise funding",
+        "OpenAI releases a new model",
+        "Gemini 3 vs Claude benchmark",
+        "AI가 바꾸는 개발 문화",          # 한글 조사가 붙어도 매칭
+        "LLM을 활용한 RAG 파이프라인",
+        "생성형 인공지능 에이전트 동향",
+    ])
+    def test_matches(self, text):
+        assert matches_topic(text)
+
+    @pytest.mark.parametrize("text", [
+        "Check your email inbox",
+        "The bill was paid yesterday",
+        "Said the maintainer",
+        "Rust 1.90 released with faster compile times",
+        "",
+    ])
+    def test_not_matches(self, text):
+        assert not matches_topic(text)
+
+    def test_filter_and_sort_latest_first(self):
+        items = [
+            make_article("Old AI news", "https://e.com/1", hour=1),
+            make_article("Paid email tips", "https://e.com/2", hour=5),  # 필터 탈락
+            make_article("New LLM news", "https://e.com/3", hour=9),
+        ]
+        result = filter_and_sort(items)
+        assert [a.link for a in result] == ["https://e.com/3", "https://e.com/1"]
+
+
+# 2. 중복 방지 키 + 저장된 기사 스킵 ---------------------------------------------
+class TestDedup:
+    def test_key_prefers_guid_and_is_sha256(self):
+        k1 = make_dedup_key("guid-123", "https://e.com/a")
+        k2 = make_dedup_key("guid-123", "https://e.com/b")
+        k3 = make_dedup_key(None, "https://e.com/a")
+        assert k1 == k2 and k1 != k3
+        assert len(k1) == 64 and all(c in "0123456789abcdef" for c in k1)
+
+    def test_key_requires_guid_or_link(self):
+        with pytest.raises(ValueError):
+            make_dedup_key(None, "")
+
+    def test_skips_already_saved_article(self):
+        saved = make_article("Saved AI article", "https://e.com/saved", hour=10)
+        fresh = make_article("Fresh AI article", "https://e.com/fresh", hour=8)
+
+        service = NotionService("ntn_fake_token_1234567890", FAKE_DB_ID, session=MagicMock())
+        service.exists = MagicMock(side_effect=lambda key: key == saved.dedup_key)
+
+        assert service.select_new_article([saved, fresh]) is fresh
+        assert service.exists.call_count == 2
+
+    def test_returns_none_when_all_saved(self):
+        a = make_article("AI 1", "https://e.com/1")
+        service = NotionService("ntn_fake_token_1234567890", FAKE_DB_ID, session=MagicMock())
+        service.exists = MagicMock(return_value=True)
+        assert service.select_new_article([a]) is None
+
+    def test_exists_queries_dedup_property(self):
+        session = MagicMock()
+        db_resp = MagicMock(status_code=200, content=b"x")
+        db_resp.json.return_value = {"data_sources": [{"id": "ds-1"}]}
+        q_resp = MagicMock(status_code=200, content=b"x")
+        q_resp.json.return_value = {"results": [{"id": "page"}]}
+        session.request.side_effect = [db_resp, q_resp]
+
+        service = NotionService("ntn_fake_token_1234567890", FAKE_DB_ID, session=session)
+        assert service.exists("abc") is True
+        method, url = session.request.call_args.args
+        assert url.endswith("/data_sources/ds-1/query")
+        assert session.request.call_args.kwargs["json"]["filter"] == {
+            "property": "중복방지키", "rich_text": {"equals": "abc"}
+        }
+
+
+# 3. 재시도는 최대 2회까지만 -----------------------------------------------------
+class TestRetry:
+    def test_retries_exactly_twice_then_stops(self):
+        calls, sleeps = [], []
+
+        @retry(max_retries=2, base_delay=1, sleep=sleeps.append)
+        def always_fail():
+            calls.append(1)
+            raise ConnectionError("temporary")
+
+        with pytest.raises(RetryExhaustedError) as info:
+            always_fail()
+        assert len(calls) == 3            # 최초 1회 + 재시도 2회
+        assert sleeps == [1, 2]           # 지수 백오프
+        assert info.value.attempts == 3
+
+    def test_succeeds_on_retry(self):
+        calls = []
+
+        @retry(sleep=lambda _: None)
+        def flaky():
+            calls.append(1)
+            if len(calls) < 2:
+                raise TimeoutError("once")
+            return "ok"
+
+        assert flaky() == "ok" and len(calls) == 2
+
+    def test_gemini_fallback_switches_immediately_on_error(self):
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"summary": ["a", "b", "c"], "sentiment": "긍정", "image_prompt": "p"})
+        client = MagicMock()
+        client.models.generate_content.side_effect = [
+            RuntimeError("503 UNAVAILABLE"),
+            RuntimeError("504 DEADLINE_EXCEEDED"),
+            ok_resp,
+        ]
+        ai = AIService("unused", client=client)
+
+        assert len(ai.text_models) == 6
+        assert ai.text_models[0] == "gemini-3.5-flash-lite"
+
+        result = ai.summarize(make_article("AI news", "https://e.com/x"))
+        called_models = [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
+        assert called_models == list(DEFAULT_TEXT_MODELS[:3])
+        assert result.model == DEFAULT_TEXT_MODELS[2]
+        assert ai.last_used_model == DEFAULT_TEXT_MODELS[2]
+
+    def test_gemini_all_models_fail_stops_cleanly(self):
+        client = MagicMock()
+        client.models.generate_content.side_effect = RuntimeError("401 API key not valid")
+        ai = AIService("unused", client=client)
+
+        with pytest.raises(RetryExhaustedError) as info:
+            ai.summarize(make_article("AI news", "https://e.com/x"))
+        called_models = [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
+        assert called_models == list(DEFAULT_TEXT_MODELS)
+        assert info.value.attempts == 6
+
+    def test_thumbnail_failure_limited_to_two_retries(self, monkeypatch):
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        client = MagicMock()
+        client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+        ai = AIService("unused", client=client)
+
+        with pytest.raises(RetryExhaustedError):
+            ai.generate_thumbnail("tech illustration")
+        assert client.models.generate_content.call_count == 3
+
+    def test_secrets_are_masked(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTESTKEY1234567890abcdefgh")
+        masked = mask_secrets("key AIzaSyTESTKEY1234567890abcdefgh and ntn_abcdefghijklmnop123")
+        assert "TESTKEY" not in masked and "abcdefghijklmnop" not in masked
+
+
+# 4. 3줄 요약 포맷 + 감성 태그 파싱 ----------------------------------------------
+class TestParseSummary:
+    def test_list_summary_formatted_as_three_bullets(self):
+        raw = json.dumps({"summary": ["첫째 문장", "둘째 문장", "셋째 문장"], "sentiment": "긍정",
+                          "image_prompt": "robot"}, ensure_ascii=False)
+        r = parse_summary_response(raw)
+        assert r.summary.splitlines() == ["- 첫째 문장", "- 둘째 문장", "- 셋째 문장"]
+        assert r.sentiment == "긍정" and r.image_prompt == "robot"
+
+    def test_more_than_three_lines_truncated(self):
+        raw = {"summary": "- a\n- b\n\n* c\n1. d", "sentiment": "부정", "image_prompt": "x"}
+        r = parse_summary_response(raw)
+        lines = r.summary.splitlines()
+        assert len(lines) == 3 and all(l.startswith("- ") for l in lines)
+        assert lines == ["- a", "- b", "- c"]
+
+    @pytest.mark.parametrize("value,expected", [("긍정", "긍정"), ("부정", "부정"), ("중립", "중립"),
+                                                ("positive", "중립"), ("", "중립")])
+    def test_sentiment_normalized(self, value, expected):
+        r = parse_summary_response({"summary": ["s"], "sentiment": value, "image_prompt": "x"})
+        assert r.sentiment == expected
+
+    def test_empty_summary_raises(self):
+        with pytest.raises(ValueError):
+            parse_summary_response({"summary": [], "sentiment": "중립"})
+
+    def test_summarize_calls_api_once(self):
+        response = MagicMock()
+        response.text = json.dumps({"summary": ["a", "b", "c"], "sentiment": "중립", "image_prompt": "p"})
+        client = MagicMock()
+        client.models.generate_content.return_value = response
+        r = AIService("unused", client=client).summarize(make_article("AI", "https://e.com/y"))
+        assert client.models.generate_content.call_count == 1
+        assert r.summary.count("\n") == 2

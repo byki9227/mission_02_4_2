@@ -1,0 +1,108 @@
+# 📰 AI 뉴스 요약 자동화 워크플로우
+
+매일 오전 9시(KST), 기술 뉴스 RSS에서 **AI 주제 기사 1건**을 골라 **Gemini로 3줄 요약 + 감성 태그 + 썸네일**을 만들고 **Notion DB**에 자동 저장하는 파이프라인입니다.
+
+- 🔗 **Notion DB 보기 링크:** `여기에_Notion_공개_보기_링크_입력`
+- 📄 워크플로우 단계별 설명: [워크플로우설명.md](./워크플로우설명.md)
+
+| 워크플로우 구조 | Notion DB 저장 결과 |
+|---|---|
+| ![워크플로우 구조](./워크플로우구조.png) | ![Notion 저장 결과](./노션DB저장결과.png) |
+
+---
+
+## 1. 사용 도구
+
+| 구분 | 도구 |
+|---|---|
+| 자동화 / 스케줄러 | **GitHub Actions** (cron `0 0 * * *` = 매일 09:00 KST, 수동 실행 지원) |
+| 개발 환경 | **Antigravity** (AI 코딩 에이전트), Python 3.11+ |
+| 데이터 수집 | RSS (`feedparser`) — GeekNews, TechCrunch AI |
+| 요약 + 감성 분석 | **Google Gemini API** 6개 모델 순차 폴백 (`gemini-3.5-flash-lite` 기본 → `gemini-3.1-flash-lite` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-4-hydrogen`, Structured Output JSON) |
+| 썸네일 생성 | **Google Gemini API** `gemini-3.1-flash-lite-image` (1K, 16:9) |
+| 저장 도구 | **Notion** (Notion API + File Upload API) |
+| 테스트 | `pytest` (33개 단위 테스트) |
+
+## 2. 작업 과정 요약
+
+1. Notion DB 7개 속성 설계(제목/요약문/원문 링크/발행일시/중복방지키/감성태그/썸네일) 및 Integration 연결
+2. RSS 수집 모듈 작성 — RSS XML의 title·link·summary·published만 사용(크롤링 없음)
+3. 키워드 필터(한글 부분일치 + 영문 단어 경계 정규식) 및 SHA-256 중복 방지 키 구현
+4. Gemini 1회 호출로 요약·감성·이미지 프롬프트를 JSON으로 동시 생성
+5. 썸네일 생성 → Notion File Upload API로 업로드 → 페이지 속성에 첨부
+6. 최대 2회 재시도(지수 백오프) + 단계별 결과 로그(SUCCESS / SKIPPED / FAILED)
+7. pytest 단위 테스트 작성 → GitHub Actions 스케줄 배포
+
+## 3. 주제 필터링 기준과 선택 이유
+
+| 구분 | 키워드 | 매칭 방식 |
+|---|---|---|
+| 한글 | 인공지능, 생성형, 에이전트, 모델 | 부분 일치 |
+| 영문 | AI, LLM, OpenAI, Gemini, Claude, Anthropic, GPT, RAG | 단어 경계 `\b` + 대소문자 무시 (`re.ASCII`) |
+
+- 검사 대상: RSS의 **제목 + 요약(description)**, 조건은 **OR**
+- **선택 이유**
+  - 미션 주제가 "AI 기술 뉴스"이므로 기업명(OpenAI/Anthropic), 모델명(GPT/Gemini/Claude), 기술 용어(LLM/RAG)까지 포함해 누락을 줄였습니다.
+  - 영문 약어에 단어 경계를 적용해 `email`, `paid`, `said` 같은 오탐을 막았습니다.
+  - `re.ASCII`를 사용해 한글을 단어 문자로 보지 않게 했습니다. 그래서 `AI가`, `LLM을`처럼 조사가 붙은 한국어 기사도 정상 매칭됩니다.
+  - 필터를 **요약 앞 단계**에 두어 불필요한 Gemini 호출(비용)을 줄였습니다.
+
+## 4. 에러 처리 정책과 선택 이유
+
+| 상황 | 처리 | 종료 코드 |
+|---|---|---|
+| RSS·Notion·썸네일 일시 오류 (네트워크, 429, 5xx) | **최대 2회 재시도** (1초 → 2초 지수 백오프, 총 3회 시도) | — |
+| Gemini 요약 모델 오류 (503/504/429/타임아웃 등) | 대기 없이 **다음 우선순위 모델로 즉시 순차 전환** (총 6개 모델) | — |
+| 재시도 상한 초과 | 원인 로그 기록 후 **안전 종료**, Actions 실패 표시(❌)로 알림 | 1 |
+| Notion 4xx (속성명 오류, 권한 없음) | 재시도해도 결과가 같아 **즉시 중단** | 1 |
+| 피드 1개 실패 | 해당 피드만 건너뛰고 나머지 피드로 계속 진행 | — |
+| 조건 일치 기사 0건 / 모두 저장됨 | 정상 **스킵** 로그 | 0 |
+| 썸네일 생성·업로드 실패 | 경고 로그만 남기고 **텍스트 저장은 계속** 진행 | 0 |
+| 요약이 3줄 초과 / 감성 값 이상 | 3줄로 자르고, 감성 값은 `중립`으로 보정 | — |
+
+- **선택 이유**
+  - 재시도 2회면 일시적인 네트워크 오류는 대부분 회복됩니다. 상한을 두어 무한 루프와 API 비용 폭증을 막습니다(미션 규칙 준수).
+  - 1일 1회 스케줄이므로 실패하면 다음 날 자동으로 다시 시도됩니다. 실패 상태는 GitHub Actions의 실패 표시와 이메일 알림으로 확인할 수 있습니다.
+  - 보너스 기능(썸네일)이 실패하더라도 핵심 기능(요약 저장)은 실행되도록 단계를 분리했습니다.
+  - 기타 안전장치: `timeout-minutes: 10`, `concurrency`로 중복 실행 방지, 로그에 API 키 마스킹.
+
+## 5. 비용 · 중복 방지
+
+- **중복 방지 키:** RSS `guid`(없으면 `link`)의 SHA-256 해시를 `중복방지키` 속성에 저장합니다. 저장 전에 Notion에서 같은 키를 조회해 이미 있으면 다음 기사로 넘어갑니다.
+- **요약 호출:** 기사 1건당 1회(재시도 제외). 요약·감성·이미지 프롬프트를 한 번의 호출로 함께 받습니다.
+
+## 6. 보너스 기능
+
+- **보너스 1 · 썸네일 자동 생성:** Gemini가 만든 영문 이미지 프롬프트로 16:9, 1K 썸네일을 생성하고, Notion File Upload API로 업로드해 `썸네일` 속성에 첨부합니다.
+- **보너스 2 · 감성 분석 태그:** 요약 호출에서 `긍정/부정/중립` 중 하나를 받아 `감성태그`(Select)에 저장합니다. Structured Output의 enum으로 값을 제한합니다.
+
+## 7. 실행 방법
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env.local      # 값 입력 (.env.local > .env 순으로 읽음)
+pytest                            # 단위 테스트
+python -m src.main                # 1회 실행
+```
+
+GitHub Actions: `Settings → Secrets and variables → Actions`에 `GEMINI_API_KEY`, `NOTION_API_KEY`, `NOTION_DATABASE_ID` 등록 → `Actions → Daily News Summary → Run workflow`
+
+## 8. 폴더 구조
+
+```
+.
+├── .github/workflows/daily_news.yml   # 스케줄 트리거
+├── src/
+│   ├── main.py            # 전체 흐름 제어 + 결과 로그
+│   ├── rss_fetcher.py     # RSS 수집, 키워드 필터, 중복 키
+│   ├── ai_service.py      # Gemini 요약/감성/썸네일
+│   ├── notion_service.py  # 중복 조회, 파일 업로드, 페이지 저장
+│   └── utils.py           # 재시도 데코레이터, 로그 마스킹
+├── tests/test_workflow.py
+├── README.md · 워크플로우설명.md · 워크플로우구조.png · 노션DB저장결과.png
+└── 코랩세션리포트.md
+```
+
+> 🔒 API 키는 `.env.local`(로컬)과 GitHub Secrets에만 저장하며, `.env`·`.env.local`은 `.gitignore`로 커밋에서 제외합니다.

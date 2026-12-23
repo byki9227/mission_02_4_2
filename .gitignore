@@ -1,0 +1,17 @@
+# 비밀 정보
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 임시 생성 이미지 (제출용 스크린샷은 예외)
+*.png
+!워크플로우구조.png
+!노션DB저장결과.png
+output/
