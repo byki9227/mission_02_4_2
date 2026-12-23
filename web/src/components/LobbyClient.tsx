@@ -9,6 +9,7 @@ import { ArticleModal } from "@/components/ArticleModal";
 import { FilterBar } from "@/components/FilterBar";
 import { HeaderBar } from "@/components/HeaderBar";
 import { HeroBrief } from "@/components/HeroBrief";
+import { MobileBottomNav } from "@/components/MobileBottomNav";
 import { SkeletonFeed } from "@/components/SkeletonFeed";
 import { useLocalPreferences } from "@/hooks/useLocalPreferences";
 import {
@@ -34,6 +35,7 @@ export function LobbyClient() {
   const [sentiment, setSentiment] = useState<SentimentFilter>("전체");
   const [sourceName, setSourceName] = useState<SourceFilter>("전체 출처");
   const [searchQuery, setSearchQuery] = useState("");
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [bookmarksOnly, setBookmarksOnly] = useState(false);
 
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
@@ -180,11 +182,13 @@ export function LobbyClient() {
   const latestPublishedAt = articles[0]?.published_at ?? null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-slate-50 pb-16 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100 mobile-landscape:pb-0 sm:pb-0">
       <HeaderBar
         latestPublishedAt={latestPublishedAt}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
+        mobileSearchOpen={mobileSearchOpen}
+        onToggleMobileSearch={() => setMobileSearchOpen((prev) => !prev)}
         bookmarksOnly={bookmarksOnly}
         bookmarkCount={bookmarks.size}
         onToggleBookmarksOnly={() => setBookmarksOnly((prev) => !prev)}
@@ -193,7 +197,7 @@ export function LobbyClient() {
         isPreviewMode={isPreviewMode}
       />
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      <main className="mx-auto max-w-7xl px-4 py-4 mobile-landscape:px-[max(1rem,env(safe-area-inset-left))] mobile-landscape:py-3 sm:px-6 sm:py-8 lg:px-8">
         <FilterBar
           sentiment={sentiment}
           onSentimentChange={setSentiment}
@@ -292,7 +296,7 @@ export function LobbyClient() {
 
             {gridArticles.length > 0 && (
               <section aria-label="최신 뉴스 피드">
-                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 mobile-landscape:grid-cols-2 mobile-landscape:gap-3.5 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
                   {gridArticles.map((article) => (
                     <ArticleCard
                       key={article.id}
@@ -336,11 +340,34 @@ export function LobbyClient() {
         onShare={handleShare}
       />
 
+      <MobileBottomNav
+        bookmarksOnly={bookmarksOnly}
+        bookmarkCount={bookmarks.size}
+        searchOpen={mobileSearchOpen}
+        onGoHome={() => {
+          setBookmarksOnly(false);
+          setMobileSearchOpen(false);
+          setSentiment("전체");
+          setSourceName("전체 출처");
+          setSearchQuery("");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onToggleSearch={() => {
+          setMobileSearchOpen((prev) => !prev);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onToggleBookmarks={() => {
+          setBookmarksOnly((prev) => !prev);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onScrollTop={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+      />
+
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-950"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-950 mobile-landscape:bottom-4 sm:bottom-5"
         >
           {toastMessage}
         </div>

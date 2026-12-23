@@ -1,11 +1,28 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant mobile-portrait (@media (max-width: 639px) and (orientation: portrait));
+@custom-variant mobile-landscape (@media (orientation: landscape) and (max-height: 540px));
 
 @layer base {
   html {
     font-family: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont,
       "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
   }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

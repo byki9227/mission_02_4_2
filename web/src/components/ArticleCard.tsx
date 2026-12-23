@@ -30,13 +30,14 @@ export function ArticleCard({
   return (
     <article
       onClick={() => onOpenDetail(article)}
-      className={`group flex cursor-pointer flex-col overflow-hidden rounded-2xl border bg-white transition hover:-translate-y-0.5 hover:shadow-md dark:bg-slate-900/90 ${
+      className={`group flex cursor-pointer flex-col overflow-hidden rounded-2xl border bg-white transition active:scale-[0.99] hover:-translate-y-0.5 hover:shadow-md dark:bg-slate-900/90 ${
         isRead
           ? "border-slate-200/70 opacity-90 dark:border-slate-800/70"
           : "border-slate-200/90 dark:border-slate-800"
       }`}
     >
-      <div className="relative aspect-video overflow-hidden">
+      {/* Shorter cover ratio on mobile-landscape so 2 cards fit comfortably above the fold */}
+      <div className="relative aspect-video overflow-hidden mobile-landscape:aspect-[21/9]">
         {article.thumbnail_url ? (
           <img
             src={article.thumbnail_url}
@@ -46,7 +47,7 @@ export function ArticleCard({
           />
         ) : (
           <div
-            className={`flex h-full w-full flex-col justify-between bg-gradient-to-br ${gradient} p-4 text-white`}
+            className={`flex h-full w-full flex-col justify-between bg-gradient-to-br ${gradient} p-3.5 text-white mobile-landscape:p-3 sm:p-4`}
           >
             <span className="w-fit rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm">
               {article.source_name}
@@ -64,7 +65,7 @@ export function ArticleCard({
             onToggleBookmark(article.id);
           }}
           aria-label={isBookmarked ? "북마크 해제" : "북마크 추가"}
-          className={`absolute right-2.5 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-md transition ${
+          className={`absolute right-2.5 top-2.5 inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md transition active:scale-90 sm:h-8 sm:w-8 ${
             isBookmarked
               ? "bg-amber-400/95 text-slate-950 shadow-sm"
               : "bg-slate-950/45 text-white hover:bg-slate-950/70"
@@ -74,7 +75,7 @@ export function ArticleCard({
         </button>
       </div>
 
-      <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+      <div className="flex flex-1 flex-col justify-between p-4 mobile-landscape:p-3.5 sm:p-5">
         <div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${sentimentStyle.badge}`}>
@@ -89,21 +90,21 @@ export function ArticleCard({
             </span>
           </div>
 
-          <h3 className="mt-2.5 line-clamp-2 text-base font-bold leading-snug text-slate-900 transition group-hover:text-indigo-600 dark:text-slate-50 dark:group-hover:text-indigo-400">
+          <h3 className="mt-2 line-clamp-2 text-base font-bold leading-snug text-slate-900 transition group-hover:text-indigo-600 dark:text-slate-50 dark:group-hover:text-indigo-400 mobile-landscape:text-sm">
             {article.title}
           </h3>
 
-          <ul className="mt-3 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300 mobile-landscape:mt-2 mobile-landscape:space-y-1">
             {article.summary_lines.slice(0, 3).map((line, index) => (
               <li key={index} className="flex gap-2">
                 <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500" />
-                <span className="line-clamp-2">{line}</span>
+                <span className="line-clamp-2 mobile-landscape:line-clamp-1">{line}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+        <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800 mobile-landscape:mt-2.5 mobile-landscape:pt-2">
           <div className="flex flex-wrap gap-1">
             {article.matched_keywords.slice(0, 3).map((kw) => (
               <span
