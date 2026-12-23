@@ -351,7 +351,7 @@ class FirebaseService:
 
     def verify_crud_and_ttl(self) -> bool:
         """Live smoke test: write an expired probe doc, read it back, purge via 180d TTL, confirm gone."""
-        probe_id = "__ttl_verify_probe__"
+        probe_id = "ttl-verify-probe-temp"
         doc_ref = self._db.collection(COLLECTION_ARTICLES).document(probe_id)
         expired_time = datetime.now(timezone.utc) - timedelta(days=DEFAULT_RETENTION_DAYS + 1)
         doc_ref.set({
