@@ -1,0 +1,142 @@
+{
+  "artifact_type": "assessment_workflow_snapshot",
+  "format_version": "1.0.0",
+  "title": "뉴스 요약 자동화 워크플로우",
+  "purpose": "AI 주제 RSS 기사를 수집·필터링하고, 미저장 기사 1건을 요약해 Notion과 Cloud Firestore에 저장한 뒤 웹 앱에서 공개 조회한다.",
+  "export_note": "이 파일은 프로젝트 코드와 배포 설정을 바탕으로 정리한 평가용 설명 스냅샷이다. Vercel 또는 GitHub Actions에서 내려받은 네이티브 실행 내보내기 파일이 아니며, 직접 가져오기(import) 할 수 있는 형식이라고 보장하지 않는다.",
+  "repository": {
+    "url": "https://github.com/byki9227/mission_02_4_2",
+    "workflow_file": ".github/workflows/daily_news.yml",
+    "entrypoint": "python -m src.main"
+  },
+  "deployment": {
+    "web_platform": "Vercel",
+    "web_root_directory": "web",
+    "web_url": "https://dailynews-brief.vercel.app/",
+    "web_url_note": "공개 GitHub 저장소의 About 링크와 웹 페이지 응답으로 확인. 2026-12-23 확인 시 기사 7건이 표시되었다.",
+    "automation_platform": "GitHub Actions",
+    "schedule_cron_utc": "0 0 * * *",
+    "schedule_human": "매일 09:00 Asia/Seoul",
+    "manual_trigger": true,
+    "timeout_minutes": 10,
+    "concurrency_group": "daily-news"
+  },
+  "services": {
+    "rss": [
+      {
+        "name": "GeekNews",
+        "url": "https://feeds.feedburner.com/geeknews-feed"
+      },
+      {
+        "name": "TechCrunch AI",
+        "url": "https://techcrunch.com/category/artificial-intelligence/feed"
+      }
+    ],
+    "text_ai": {
+      "provider": "Google Gemini API",
+      "models_in_order": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.7-flash",
+        "gemini-4-hydrogen"
+      ],
+      "output": ["summary", "sentiment", "image_prompt"],
+      "summary_language": "ko",
+      "summary_max_lines": 3,
+      "sentiment_values": ["긍정", "부정", "중립"],
+      "fallback": "다음 우선순위 모델로 즉시 전환; 전체 모델 실패 시 작업 실패"
+    },
+    "image": {
+      "source_order": [
+        "RSS에 포함된 기사 이미지",
+        "Gemini 이미지 모델 (ENABLE_GEMINI_IMAGE=true일 때)",
+        "무료 AI 이미지 (ENABLE_FREE_AI_IMAGE=true일 때)",
+        "절차적 테크 일러스트"
+      ],
+      "gemini_image_model": "gemini-3.1-flash-lite-image",
+      "default_gemini_image_enabled": false,
+      "failure_behavior": "경고를 기록하고 텍스트 저장 계속"
+    },
+    "storage": [
+      {
+        "name": "Notion",
+        "purpose": "뉴스 레코드 및 선택적 첨부 이미지 저장",
+        "properties": {
+          "제목": "title",
+          "요약문": "summary (최대 3개 불릿 문장)",
+          "원문 링크": "source URL",
+          "발행일시": "published timestamp, ISO 8601",
+          "중복방지키": "SHA-256 of RSS GUID, or link when GUID is absent",
+          "감성태그": "긍정 | 부정 | 중립",
+          "썸네일": "Notion File Upload attachment when upload succeeds"
+        }
+      },
+      {
+        "name": "Cloud Firestore",
+        "collection": "articles",
+        "document_id": "dedup_key (SHA-256)",
+        "purpose": "웹 로비용 공개 기사 데이터 저장",
+        "thumbnail_default_mode": "repo_static",
+        "retention_days_default": 180,
+        "cleanup_threshold_percent_default": 80
+      }
+    ],
+    "web_app": {
+      "framework": "Next.js App Router",
+      "language": "TypeScript",
+      "database_client": "Firebase Web SDK",
+      "authentication": "없음; 공개 읽기 전용",
+      "features": ["최신 기사 피드", "감성·출처 필터", "검색", "북마크 및 읽음 표시", "페이지네이션", "샘플 미리보기"]
+    }
+  },
+  "filter": {
+    "fields": ["RSS title", "RSS summary/description"],
+    "operator": "OR",
+    "korean_keywords": ["인공지능", "생성형", "에이전트", "모델"],
+    "english_keywords": ["AI", "LLM", "OpenAI", "Gemini", "Claude", "Anthropic", "GPT", "RAG"],
+    "english_matching": "case-insensitive ASCII word boundaries",
+    "sort": "published descending",
+    "scraping": false
+  },
+  "deduplication": {
+    "source_priority": ["RSS GUID/id", "RSS link"],
+    "hash": "SHA-256",
+    "check_targets": ["enabled Notion target", "enabled Firestore target"],
+    "selection": "최신순으로 확인하여 활성화된 모든 저장소에 아직 없는 첫 후보를 선택"
+  },
+  "error_policy": {
+    "standard_max_retries": 2,
+    "standard_total_attempts": 3,
+    "backoff_seconds": [1, 2],
+    "feed_failure": "해당 피드만 건너뛰고 다른 피드 진행",
+    "no_candidate_or_already_saved": "SKIPPED, exit code 0",
+    "all_text_models_failed": "FAILED, exit code 1",
+    "notion_client_4xx": "재시도하지 않고 실패 처리 (429 제외)",
+    "thumbnail_failure": "경고 후 텍스트 저장 계속",
+    "result_statuses": ["SUCCESS", "SKIPPED", "FAILED"]
+  },
+  "security": {
+    "secrets_location": "GitHub Actions Secrets or local environment variables",
+    "client_writes": "Firestore rules deny client writes; backend uses Firebase Admin SDK",
+    "log_secret_masking": true,
+    "public_document_contains_secret_values": false
+  },
+  "assessment_evidence": {
+    "workflow_diagram": "워크플로우구조.png",
+    "workflow_description": "워크플로우설명.md",
+    "notion_result_screenshot": "노션DB저장결과.png",
+    "github_actions_run_url": "https://github.com/byki9227/mission_02_4_2/actions",
+    "notion_database_url": "https://painted-operation-83a.notion.site/43e513d1bfbb800084cff2d8a21013b2?v=6ed513d1bfbb8261846b088d1f626654&source=copy_link",
+    "notion_database_access_check": "2026-12-23 확인: 로그인 없이 공개 DB와 실제 기사 목록을 열람할 수 있었음.",
+    "note": "캡처는 제목, 요약문, 원문 링크, 발행일시, 중복방지키, 감성태그를 증명한다. 썸네일 속성은 캡처에 표시되지 않아 추가 캡처가 필요할 수 있다."
+  },
+  "known_verification_limits": [
+    "이 스냅샷 파일은 Vercel의 실제 배포 기록이나 런타임 상태를 증명하지 않는다.",
+    "Notion 공개 링크의 접근성은 2026-12-23에 확인했으며, 이후 공유 설정이 바뀌면 재검증해야 한다.",
+    "워크플로우의 Python 단위 테스트는 별도로 실행 가능하지만, 외부 API 연결과 웹 프로덕션 빌드는 이 스냅샷만으로 검증되지 않는다.",
+    "요약 파서는 최대 3줄을 보장하지만 3줄 미만 결과도 허용한다.",
+    "모든 RSS 피드 실패 시 현재 실행 흐름은 후보 없음(SKIPPED)과 구분하지 못할 수 있다."
+  ]
+}

@@ -2,12 +2,17 @@
 
 매일 오전 9시(KST), 기술 뉴스 RSS에서 **AI 주제 기사 1건**을 골라 **Gemini로 3줄 요약 + 감성 태그 + 썸네일**을 만들고 **Notion DB**에 자동 저장하는 파이프라인입니다.
 
-- 🔗 **Notion DB 보기 링크:** `여기에_Notion_공개_보기_링크_입력`
+- 🔗 **Notion 공개 DB 보기:** [뉴스 요약 자동화 워크플로우 DB](https://painted-operation-83a.notion.site/43e513d1bfbb800084cff2d8a21013b2?v=6ed513d1bfbb8261846b088d1f626654&source=copy_link) — 로그인 없이 열리는 공개 게시 링크입니다.
+- 🌐 **배포 웹 앱:** [AI Daily Brief](https://dailynews-brief.vercel.app/)
+- ⚙️ **GitHub Actions 실행 기록:** [워크플로우 실행 내역](https://github.com/byki9227/mission_02_4_2/actions)
 - 📄 워크플로우 단계별 설명: [워크플로우설명.md](./워크플로우설명.md)
+- 📦 평가용 워크플로우 명세(JSON): [워크플로우내보내기.json](./워크플로우내보내기.json) — Vercel 네이티브 내보내기가 아닌 코드·설정 기반 설명용 스냅샷
 
 | 워크플로우 구조 | Notion DB 저장 결과 |
 |---|---|
 | ![워크플로우 구조](./워크플로우구조.png) | ![Notion 저장 결과](./노션DB저장결과.png) |
+
+> Notion 공개 링크는 로그인하지 않은 상태로 열리는 것과 실제 기사 목록을 확인했습니다. 캡처에는 제목·요약·원문 링크·발행일시·중복방지키·감성태그가 보입니다. 썸네일 속성은 화면에 표시되지 않으므로 썸네일까지 증명하려면 해당 열을 보이게 한 추가 캡처를 첨부하세요.
 
 ---
 
@@ -21,7 +26,7 @@
 | 요약 + 감성 분석 | **Google Gemini API** 6개 모델 순차 폴백 (`gemini-3.5-flash-lite` 기본 → `gemini-3.1-flash-lite` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-4-hydrogen`, Structured Output JSON) |
 | 썸네일 생성 | **Google Gemini API** `gemini-3.1-flash-lite-image` (1K, 16:9) |
 | 저장 도구 | **Notion** (Notion API + File Upload API) |
-| 테스트 | `pytest` (37개 단위 테스트) + Next.js TypeScript 빌드 검증 |
+| 테스트 | `pytest` (47개 단위 테스트 통과). Next.js 앱은 Vercel 배포본으로 확인했으며, 로컬 프로덕션 빌드는 별도 실행하지 않았습니다. |
 | 퍼블릭 웹 로비 (`/web`) | **Next.js (App Router, TypeScript, Tailwind CSS)** + **Cloud Firestore** (로그인 없는 공개 읽기 전용) |
 
 ## 2. 작업 과정 요약
@@ -77,7 +82,7 @@
 
 ## 6. 보너스 기능
 
-- **보너스 1 · 썸네일 자동 생성:** Gemini가 만든 영문 이미지 프롬프트로 16:9, 1K 썸네일을 생성하고, Notion File Upload API로 업로드해 `썸네일` 속성에 첨부합니다.
+- **보너스 1 · 썸네일:** RSS 내장 이미지를 우선 사용합니다. 없으면 설정에 따라 Gemini/무료 AI 이미지 생성을 시도하고, 절차적 테크 일러스트를 폴백으로 만듭니다. Gemini 이미지 생성은 기본 비활성화이며, 썸네일이 준비되면 Notion File Upload API와 Firebase 저장 경로에 전달합니다.
 - **보너스 2 · 감성 분석 태그:** 요약 호출에서 `긍정/부정/중립` 중 하나를 받아 `감성태그`(Select)에 저장합니다. Structured Output의 enum으로 값을 제한합니다.
 
 ## 7. 실행 방법
@@ -113,7 +118,7 @@ npm run dev
    - 쓰기는 GitHub Actions에서 **Firebase Admin SDK**(`FIREBASE_SERVICE_ACCOUNT_JSON`)로만 수행합니다.
 
 ### 8-3. 배포 (Vercel / Firebase Hosting)
-- **Vercel**: Root Directory를 `web`으로 지정하고 `NEXT_PUBLIC_FIREBASE_*` 환경 변수 7개 등록 후 배포.
+- **Vercel**: Root Directory를 `web`으로 지정하고 `NEXT_PUBLIC_FIREBASE_*` 환경 변수 7개 등록 후 배포. 배포 앱: [dailynews-brief.vercel.app](https://dailynews-brief.vercel.app/)
 - **Firebase Hosting**: `web`에서 `npm run build` 후 Firebase App Hosting 또는 Hosting으로 배포.
 
 ## 9. 폴더 구조
