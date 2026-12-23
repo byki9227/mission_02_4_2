@@ -23,8 +23,10 @@ web/node_modules/
 web/.next/
 web/out/
 
-# Temporary generated images (keep submission screenshots and static webp thumbnails)
+# Temporary generated images (keep submission screenshots and web PWA icons)
 *.png
 !워크플로우구조.png
 !노션DB저장결과.png
+!web/public/icons/**/*.png
+!web/public/apple-touch-icon.png
 output/
