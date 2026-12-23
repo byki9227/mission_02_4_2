@@ -18,6 +18,9 @@ __pycache__/
 venv/
 .pytest_cache/
 
+# Editor / IDE
+.vscode/
+
 # Node / Next.js
 web/node_modules/
 web/.next/

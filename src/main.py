@@ -106,7 +106,18 @@ def run() -> int:
             notion = NotionService(os.environ["NOTION_API_KEY"], os.environ["NOTION_DATABASE_ID"])
         if enable_firebase:
             firebase = FirebaseService(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+    except Exception as exc:
+        report("FAILED", started, step="init", reason=f"{type(exc).__name__}: {exc}")
+        return 1
 
+    if firebase and _env_flag("VERIFY_FIRESTORE_CRUD", default=False):
+        try:
+            firebase.verify_crud_and_ttl()
+        except Exception as exc:
+            report("FAILED", started, step="firebase-verify-crud", reason=f"{type(exc).__name__}: {exc}")
+            return 1
+
+    try:
         article = None
         for cand in candidates:
             in_notion = notion.exists(cand.dedup_key) if notion else True
@@ -222,8 +233,6 @@ def run() -> int:
     cleanup_info: str | None = None
     if firebase:
         try:
-            if _env_flag("VERIFY_FIRESTORE_CRUD", default=False):
-                firebase.verify_crud_and_ttl()
             stats = firebase.enforce_retention_and_quota()
             cleanup_info = (
                 f"expired={stats['expired_deleted']},quota={stats['quota_deleted']},"

@@ -357,6 +357,42 @@ class TestFirebaseService:
         assert stats["remaining_docs"] == 2
         assert stats["usage_pct"] <= 80.0
 
+    def test_verify_crud_and_ttl_writes_reads_and_deletes_probe(self):
+        store: dict[str, dict] = {}
+        db = MagicMock()
+
+        def get_doc(doc_id: str):
+            doc_ref = MagicMock()
+            doc_ref.set.side_effect = lambda payload: store.__setitem__(doc_id, payload)
+            doc_ref.delete.side_effect = lambda: store.pop(doc_id, None)
+
+            def _get():
+                snap = MagicMock()
+                snap.id = doc_id
+                snap.exists = doc_id in store
+                snap.to_dict.return_value = store.get(doc_id, {})
+                return snap
+
+            doc_ref.get.side_effect = _get
+            return doc_ref
+
+        def stream_docs():
+            snaps = []
+            for doc_id, data in list(store.items()):
+                snap = MagicMock()
+                snap.id = doc_id
+                snap.to_dict.return_value = data
+                snap.reference.delete.side_effect = lambda d=doc_id: store.pop(d, None)
+                snaps.append(snap)
+            return snaps
+
+        db.collection.return_value.document.side_effect = get_doc
+        db.collection.return_value.stream.side_effect = stream_docs
+
+        svc = FirebaseService(db=db)
+        assert svc.verify_crud_and_ttl() is True
+        assert "ttl-verify-probe-temp" not in store
+
 
 # 6. Free-tier hybrid thumbnail pipeline (RSS media + procedural tech artwork) --
 class TestHybridThumbnails:
