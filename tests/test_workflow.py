@@ -15,7 +15,8 @@ from src.firebase_service import (
     normalize_source_name,
 )
 from src.notion_service import NotionService
-from src.rss_fetcher import Article, filter_and_sort, make_dedup_key, matches_topic
+from src.rss_fetcher import Article, extract_rss_image_url, filter_and_sort, make_dedup_key, matches_topic
+from src.thumbnail_art import detect_visual_theme, generate_procedural_thumbnail
 from src.utils import RetryExhaustedError, mask_secrets, retry
 
 FAKE_DB_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
@@ -355,3 +356,36 @@ class TestFirebaseService:
         assert stats["quota_deleted"] == 2
         assert stats["remaining_docs"] == 2
         assert stats["usage_pct"] <= 80.0
+
+
+# 6. Free-tier hybrid thumbnail pipeline (RSS media + procedural tech artwork) --
+class TestHybridThumbnails:
+    def test_extracts_official_rss_embedded_images_and_ignores_trackers(self):
+        assert extract_rss_image_url({"media_content": [{"url": "https://cdn.example.com/news.jpg"}]}) == "https://cdn.example.com/news.jpg"
+        assert extract_rss_image_url({"summary": '<p><img src="https://feeds.feedburner.com/~r/1x1.gif"/></p>'}) is None
+        assert extract_rss_image_url({"summary": '<p><img src="https://cdn.example.com/cover.png"/></p>'}) == "https://cdn.example.com/cover.png"
+
+    @pytest.mark.parametrize("title,keywords,expected", [
+        ("Cloudflare 보안 감사 이슈", ["AI"], "security"),
+        ("SIHo-K200 AI 가속기 칩셋", ["AI", "LLM"], "chip"),
+        ("하이브리드 RAG 벡터 검색", ["RAG"], "rag"),
+        ("JetBrains 차세대 코딩 에이전트 IDE", ["Claude", "에이전트"], "agent"),
+        ("27B LLM 추론 최적화", ["LLM", "모델"], "neural"),
+        ("인공지능 산업 전망", ["AI"], "prism"),
+    ])
+    def test_detect_visual_theme(self, title, keywords, expected):
+        assert detect_visual_theme(title, keywords) == expected
+
+    def test_procedural_thumbnail_renders_valid_16_9_png(self):
+        import io
+        from PIL import Image
+
+        png_bytes = generate_procedural_thumbnail(
+            seed_key="abc123",
+            title="JetBrains 코딩 에이전트",
+            keywords=["AI", "Claude", "에이전트"],
+            sentiment="긍정",
+        )
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            assert img.format == "PNG"
+            assert img.size == (1200, 675)

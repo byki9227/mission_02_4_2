@@ -46,6 +46,7 @@ class Article:
     guid: str | None
     source: str
     dedup_key: str
+    image_url: str | None = None
 
     @property
     def published_iso(self) -> str | None:
@@ -101,6 +102,39 @@ def fetch_feed(url: str):
     return parsed
 
 
+_IGNORED_IMG_TOKENS = ("feedburner", "1x1", "pixel", "tracker", "avatar", "gravatar", "emoji", ".svg")
+
+
+def extract_rss_image_url(entry) -> str | None:
+    """Extract an official image URL embedded in the RSS XML entry (no external web scraping)."""
+    candidates: list[str] = []
+
+    for key in ("media_content", "media_thumbnail"):
+        for item in entry.get(key) or []:
+            if isinstance(item, dict) and item.get("url"):
+                candidates.append(str(item["url"]).strip())
+
+    for enc in entry.get("enclosures") or entry.get("links") or []:
+        if isinstance(enc, dict):
+            mime = str(enc.get("type") or "").lower()
+            href = str(enc.get("href") or enc.get("url") or "").strip()
+            if href and (mime.startswith("image/") or href.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+                candidates.append(href)
+
+    raw_html_parts = [str(entry.get("summary") or ""), str(entry.get("description") or "")]
+    for block in entry.get("content") or []:
+        if isinstance(block, dict) and block.get("value"):
+            raw_html_parts.append(str(block["value"]))
+    for match in re.findall(r'<img[^>]+src=["\']([^"\']+)["\']', " ".join(raw_html_parts), flags=re.IGNORECASE):
+        candidates.append(match.strip())
+
+    for url in candidates:
+        lower = url.lower()
+        if url.startswith(("http://", "https://")) and not any(tok in lower for tok in _IGNORED_IMG_TOKENS):
+            return html.unescape(url)
+    return None
+
+
 def entry_to_article(entry, source: str) -> Article | None:
     title = clean_html(entry.get("title", ""))
     link = (entry.get("link") or "").strip()
@@ -116,6 +150,7 @@ def entry_to_article(entry, source: str) -> Article | None:
         guid=guid,
         source=source,
         dedup_key=make_dedup_key(guid, link),
+        image_url=extract_rss_image_url(entry),
     )
 
 

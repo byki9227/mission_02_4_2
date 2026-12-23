@@ -1,11 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { Bookmark, CheckCircle2, ExternalLink, Share2 } from "lucide-react";
 
+import { TechCoverArt } from "@/components/TechCoverArt";
 import {
   formatKstDateTime,
   formatRelativeTime,
-  getFallbackGradient,
   getSentimentStyle,
 } from "@/lib/format";
 import type { Article } from "@/types/article";
@@ -28,7 +29,7 @@ export function HeroBrief({
   onShare,
 }: HeroBriefProps) {
   const sentimentStyle = getSentimentStyle(article.sentiment);
-  const gradient = getFallbackGradient(article.dedup_key);
+  const [imgFailed, setImgFailed] = useState(false);
 
   return (
     <section aria-label="오늘의 핵심 브리핑" className="mb-6 mobile-landscape:mb-4 sm:mb-8">
@@ -48,28 +49,15 @@ export function HeroBrief({
             onClick={() => onOpenDetail(article)}
             className="relative aspect-[16/9] cursor-pointer overflow-hidden mobile-landscape:col-span-4 mobile-landscape:aspect-auto mobile-landscape:min-h-[200px] lg:col-span-5 lg:aspect-auto lg:min-h-[300px]"
           >
-            {article.thumbnail_url ? (
+            {article.thumbnail_url && !imgFailed ? (
               <img
                 src={article.thumbnail_url}
                 alt={article.title}
+                onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
               />
             ) : (
-              <div
-                className={`flex h-full w-full flex-col justify-between bg-gradient-to-br ${gradient} p-4 text-white mobile-landscape:p-4 sm:p-6`}
-              >
-                <span className="w-fit rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm sm:px-3 sm:text-xs">
-                  {article.source_name}
-                </span>
-                <div>
-                  <p className="text-[10px] font-medium uppercase tracking-widest text-white/65 sm:text-xs">
-                    3-Line AI Briefing
-                  </p>
-                  <p className="mt-1 line-clamp-2 text-base font-semibold leading-snug text-white/95 mobile-landscape:text-sm sm:text-lg">
-                    {article.matched_keywords.slice(0, 4).join(" · ") || "AI Tech News"}
-                  </p>
-                </div>
-              </div>
+              <TechCoverArt article={article} variant="hero" />
             )}
           </div>
 

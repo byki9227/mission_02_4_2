@@ -1,10 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import { Bookmark, CheckCircle2 } from "lucide-react";
 
+import { TechCoverArt } from "@/components/TechCoverArt";
 import {
   formatRelativeTime,
-  getFallbackGradient,
   getSentimentStyle,
 } from "@/lib/format";
 import type { Article } from "@/types/article";
@@ -25,7 +26,7 @@ export function ArticleCard({
   onToggleBookmark,
 }: ArticleCardProps) {
   const sentimentStyle = getSentimentStyle(article.sentiment);
-  const gradient = getFallbackGradient(article.dedup_key);
+  const [imgFailed, setImgFailed] = useState(false);
 
   return (
     <article
@@ -38,24 +39,16 @@ export function ArticleCard({
     >
       {/* Shorter cover ratio on mobile-landscape so 2 cards fit comfortably above the fold */}
       <div className="relative aspect-video overflow-hidden mobile-landscape:aspect-[21/9]">
-        {article.thumbnail_url ? (
+        {article.thumbnail_url && !imgFailed ? (
           <img
             src={article.thumbnail_url}
             alt={article.title}
             loading="lazy"
+            onError={() => setImgFailed(true)}
             className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
           />
         ) : (
-          <div
-            className={`flex h-full w-full flex-col justify-between bg-gradient-to-br ${gradient} p-3.5 text-white mobile-landscape:p-3 sm:p-4`}
-          >
-            <span className="w-fit rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm">
-              {article.source_name}
-            </span>
-            <span className="truncate text-xs font-medium text-white/80">
-              {article.matched_keywords.slice(0, 3).map((k) => `#${k}`).join(" ")}
-            </span>
-          </div>
+          <TechCoverArt article={article} variant="card" />
         )}
 
         <button

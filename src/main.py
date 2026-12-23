@@ -17,6 +17,11 @@ from .ai_service import AIService
 from .firebase_service import FirebaseService
 from .notion_service import NotionService
 from .rss_fetcher import fetch_articles, matched_keywords
+from .thumbnail_art import (
+    fetch_valid_image_url,
+    generate_procedural_thumbnail,
+    try_pollinations_image,
+)
 from .utils import RetryExhaustedError, mask_secrets, setup_logging
 
 log = logging.getLogger("main")
@@ -133,18 +138,45 @@ def run() -> int:
         report("FAILED", started, step="gemini-summary", title=article.title, reason=f"{type(exc).__name__}: {exc}")
         return 1
 
-    # [4-1] Thumbnail (bonus) — isolated so text summary sync always completes
+    # [4-1] Free-tier hybrid thumbnail pipeline:
+    #       1) Official RSS embedded image -> 2) Gemini image model -> 3) Free AI image -> 4) Procedural tech artwork
     image_bytes: bytes | None = None
     notion_file_upload_id: str | None = None
     firebase_thumbnail_url: str | None = None
     thumbnail_status = "skipped"
     if _env_flag("ENABLE_THUMBNAIL", default=True):
-        try:
-            image_bytes = ai.generate_thumbnail(result.image_prompt)
-            thumbnail_status = "generated"
-        except Exception as exc:
-            thumbnail_status = "failed"
-            log.warning("썸네일 생성 실패 → 텍스트만 저장 진행: %s", exc)
+        if article.image_url:
+            image_bytes = fetch_valid_image_url(article.image_url)
+            if image_bytes:
+                thumbnail_status = "rss_image"
+                log.info("RSS 내장 공식 이미지 사용: %s", article.image_url[:80])
+
+        if image_bytes is None and _env_flag("ENABLE_GEMINI_IMAGE", default=False):
+            try:
+                image_bytes = ai.generate_thumbnail(result.image_prompt)
+                thumbnail_status = "gemini_image"
+            except Exception as exc:
+                log.warning("Gemini 썸네일 생성 실패 → 무료 폴백 전환: %s", exc)
+
+        if image_bytes is None and _env_flag("ENABLE_FREE_AI_IMAGE", default=True):
+            image_bytes = try_pollinations_image(result.image_prompt, article.dedup_key)
+            if image_bytes:
+                thumbnail_status = "free_ai_image"
+                log.info("무료 AI 이미지 폴백으로 썸네일 생성 완료")
+
+        if image_bytes is None:
+            try:
+                image_bytes = generate_procedural_thumbnail(
+                    seed_key=article.dedup_key,
+                    title=article.title,
+                    keywords=keywords,
+                    sentiment=result.sentiment,
+                )
+                thumbnail_status = "procedural_art"
+                log.info("키워드 맞춤형 테크 일러스트 썸네일 생성 완료")
+            except Exception as exc:
+                thumbnail_status = "failed"
+                log.warning("썸네일 생성 실패 → 텍스트만 저장 진행: %s", exc)
 
     if image_bytes:
         if notion:

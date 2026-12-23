@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Bookmark, Cpu, ExternalLink, Share2, X } from "lucide-react";
 
+import { TechCoverArt } from "@/components/TechCoverArt";
 import {
   formatKstDateTime,
-  getFallbackGradient,
   getSentimentStyle,
 } from "@/lib/format";
 import type { Article } from "@/types/article";
@@ -25,7 +25,10 @@ export function ArticleModal({
   onToggleBookmark,
   onShare,
 }: ArticleModalProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
   useEffect(() => {
+    setImgFailed(false);
     if (!article) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -41,7 +44,6 @@ export function ArticleModal({
   if (!article) return null;
 
   const sentimentStyle = getSentimentStyle(article.sentiment);
-  const gradient = getFallbackGradient(article.dedup_key);
 
   return (
     <div
@@ -63,23 +65,15 @@ export function ArticleModal({
 
         {/* Cover pane (top on portrait/desktop, left 5 cols on mobile landscape) */}
         <div className="relative aspect-[16/9] w-full shrink-0 overflow-hidden mobile-landscape:col-span-5 mobile-landscape:aspect-auto mobile-landscape:h-full">
-          {article.thumbnail_url ? (
+          {article.thumbnail_url && !imgFailed ? (
             <img
               src={article.thumbnail_url}
               alt={article.title}
+              onError={() => setImgFailed(true)}
               className="h-full w-full object-cover"
             />
           ) : (
-            <div
-              className={`flex h-full w-full flex-col justify-between bg-gradient-to-br ${gradient} p-5 text-white sm:p-6`}
-            >
-              <span className="w-fit rounded-full bg-white/15 px-3 py-1 text-xs font-medium backdrop-blur-sm">
-                {article.source_name}
-              </span>
-              <p className="text-xs font-medium text-white/80 sm:text-sm">
-                {article.matched_keywords.map((k) => `#${k}`).join("  ")}
-              </p>
-            </div>
+            <TechCoverArt article={article} variant="modal" />
           )}
 
           <button
