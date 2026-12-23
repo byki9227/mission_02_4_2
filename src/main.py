@@ -190,6 +190,8 @@ def run() -> int:
     cleanup_info: str | None = None
     if firebase:
         try:
+            if _env_flag("VERIFY_FIRESTORE_CRUD", default=False):
+                firebase.verify_crud_and_ttl()
             stats = firebase.enforce_retention_and_quota()
             cleanup_info = (
                 f"expired={stats['expired_deleted']},quota={stats['quota_deleted']},"

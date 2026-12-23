@@ -349,6 +349,40 @@ class FirebaseService:
         )
         return summary
 
+    def verify_crud_and_ttl(self) -> bool:
+        """Live smoke test: write an expired probe doc, read it back, purge via 180d TTL, confirm gone."""
+        probe_id = "__ttl_verify_probe__"
+        doc_ref = self._db.collection(COLLECTION_ARTICLES).document(probe_id)
+        expired_time = datetime.now(timezone.utc) - timedelta(days=DEFAULT_RETENTION_DAYS + 1)
+        doc_ref.set({
+            "dedup_key": probe_id,
+            "title": "[ Probe ] Firestore TTL Delete Verification",
+            "summary_lines": ["probe"],
+            "summary_text": "- probe",
+            "source_name": "GeekNews",
+            "source_url": "https://example.com/probe",
+            "published_at": expired_time,
+            "created_at": expired_time,
+            "expires_at": datetime.now(timezone.utc) - timedelta(days=1),
+            "sentiment": "중립",
+            "matched_keywords": ["AI"],
+            "thumbnail_url": None,
+            "ai_model": "probe",
+        })
+        snap = doc_ref.get()
+        if not snap.exists:
+            raise RuntimeError("Firestore CRUD verify failed: probe doc not readable after write.")
+        log.info("Firestore CRUD verify [1/3]: probe write & read OK (%s)", probe_id)
+
+        stats = self.enforce_retention_and_quota()
+        after = doc_ref.get()
+        if after.exists or stats["expired_deleted"] < 1:
+            doc_ref.delete()
+            raise RuntimeError("Firestore CRUD verify failed: expired probe doc was not auto-deleted.")
+        log.info("Firestore CRUD verify [2/3]: 180-day auto-delete confirmed (expired_deleted=%d)", stats["expired_deleted"])
+        log.info("Firestore CRUD verify [3/3]: post-delete check exists=False OK")
+        return True
+
     @retry()
     def save_article(
         self,

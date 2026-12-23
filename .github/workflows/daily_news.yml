@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '0 0 * * *'   # Daily 00:00 UTC = 09:00 KST
   workflow_dispatch:       # Manual trigger
+    inputs:
+      verify_crud:
+        description: 'Run live Firestore save/read/180d-delete verification probe'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 concurrency:
   group: daily-news
@@ -47,6 +56,7 @@ jobs:
           RETENTION_DAYS: '180'
           FIRESTORE_FREE_LIMIT_MB: '1024'
           FIRESTORE_CLEANUP_THRESHOLD_PCT: '80'
+          VERIFY_FIRESTORE_CRUD: ${{ inputs.verify_crud || 'false' }}
         run: python -m src.main
 
       - name: Commit generated static WebP thumbnails (if any)
