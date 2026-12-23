@@ -167,13 +167,13 @@ export function LobbyClient() {
     });
   }, [articles, bookmarks, bookmarksOnly, isPreviewMode, searchQuery, sentiment, sourceName]);
 
-  const showHero =
-    !loading &&
-    filteredArticles.length > 0 &&
-    !searchQuery.trim() &&
-    !bookmarksOnly &&
-    sentiment === "전체" &&
-    sourceName === "전체 출처";
+  const isFiltered =
+    sentiment !== "전체" ||
+    sourceName !== "전체 출처" ||
+    bookmarksOnly ||
+    Boolean(searchQuery.trim());
+
+  const showHero = !loading && filteredArticles.length > 0 && !isFiltered;
 
   const heroArticle = showHero ? filteredArticles[0] : null;
   const gridArticles = showHero ? filteredArticles.slice(1) : filteredArticles;
@@ -242,17 +242,17 @@ export function LobbyClient() {
               <Inbox className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
-              {articles.length === 0
+              {!isFiltered && articles.length === 0
                 ? "아직 수집된 뉴스가 없습니다"
                 : "조건에 맞는 기사가 없습니다"}
             </h2>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-              {articles.length === 0
+              {!isFiltered && articles.length === 0
                 ? "GitHub Actions가 실행되면 매일 오전 9시(KST)에 최신 AI 기사가 자동으로 쌓입니다."
-                : "다른 감성·출처 필터를 선택하거나 검색어를 초기화해 보세요."}
+                : "선택한 필터(감성·출처·북마크)에 해당하는 기사가 아직 없습니다. 필터를 초기화해 전체 기사를 확인해 보세요."}
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {articles.length === 0 && !isPreviewMode ? (
+              {!isFiltered && articles.length === 0 && !isPreviewMode ? (
                 <button
                   type="button"
                   onClick={handleEnterPreview}
