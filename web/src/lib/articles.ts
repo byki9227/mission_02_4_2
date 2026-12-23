@@ -108,6 +108,7 @@ export async function fetchArticlesPage(
     throw new Error("FIREBASE_NOT_CONFIGURED");
   }
 
+  const hasFilter = sentiment !== "전체" || sourceName !== "전체 출처";
   const constraints: QueryConstraint[] = [];
   if (sentiment !== "전체") {
     constraints.push(where("sentiment", "==", sentiment));
@@ -121,9 +122,33 @@ export async function fetchArticlesPage(
   }
   constraints.push(limit(pageSize));
 
-  const q = query(collection(db, "articles"), ...constraints);
-  const snapshot = await getDocs(q);
-  const articles = snapshot.docs.map(docToArticle);
+  let snapshot;
+  let clientFilterFallback = false;
+  try {
+    snapshot = await getDocs(query(collection(db, "articles"), ...constraints));
+  } catch (err) {
+    // Graceful fallback when composite indexes (firestore.indexes.json) are not deployed yet
+    const code = typeof err === "object" && err !== null && "code" in err ? String((err as { code?: unknown }).code) : "";
+    const msg = err instanceof Error ? err.message : String(err);
+    if (hasFilter && (code === "failed-precondition" || msg.toLowerCase().includes("index"))) {
+      clientFilterFallback = true;
+      const fallbackConstraints: QueryConstraint[] = [orderBy("published_at", "desc")];
+      if (cursor) fallbackConstraints.push(startAfter(cursor));
+      fallbackConstraints.push(limit(pageSize));
+      snapshot = await getDocs(query(collection(db, "articles"), ...fallbackConstraints));
+    } else {
+      throw err;
+    }
+  }
+
+  let articles = snapshot.docs.map(docToArticle);
+  if (clientFilterFallback) {
+    articles = articles.filter((a) => {
+      if (sentiment !== "전체" && a.sentiment !== sentiment) return false;
+      if (sourceName !== "전체 출처" && a.source_name !== sourceName) return false;
+      return true;
+    });
+  }
   const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
   const result: FetchArticlesResult = {
     articles,
