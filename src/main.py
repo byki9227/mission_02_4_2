@@ -158,7 +158,7 @@ def run() -> int:
             except Exception as exc:
                 log.warning("Gemini 썸네일 생성 실패 → 무료 폴백 전환: %s", exc)
 
-        if image_bytes is None and _env_flag("ENABLE_FREE_AI_IMAGE", default=True):
+        if image_bytes is None and _env_flag("ENABLE_FREE_AI_IMAGE", default=False):
             image_bytes = try_pollinations_image(result.image_prompt, article.dedup_key)
             if image_bytes:
                 thumbnail_status = "free_ai_image"
