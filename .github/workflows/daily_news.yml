@@ -44,6 +44,9 @@ jobs:
           ENABLE_NOTION_SYNC: 'true'
           ENABLE_FIREBASE_SYNC: 'true'
           THUMBNAIL_STORAGE_MODE: 'repo_static'
+          RETENTION_DAYS: '180'
+          FIRESTORE_FREE_LIMIT_MB: '1024'
+          FIRESTORE_CLEANUP_THRESHOLD_PCT: '80'
         run: python -m src.main
 
       - name: Commit generated static WebP thumbnails (if any)

@@ -186,6 +186,18 @@ def run() -> int:
             report("FAILED", started, step="firebase-save", title=article.title, reason=f"{type(exc).__name__}: {exc}")
             return 1
 
+    # [6] Retention (180 days) & Spark Free Tier 80% Storage Cap Cleanup
+    cleanup_info: str | None = None
+    if firebase:
+        try:
+            stats = firebase.enforce_retention_and_quota()
+            cleanup_info = (
+                f"expired={stats['expired_deleted']},quota={stats['quota_deleted']},"
+                f"docs={stats['remaining_docs']},usage={stats['usage_pct']}%"
+            )
+        except Exception as exc:
+            log.warning("Firestore 보관기간/용량 정리 중 오류 (기사 저장은 완료됨): %s", exc)
+
     report(
         "SUCCESS", started,
         title=article.title,
@@ -195,6 +207,7 @@ def run() -> int:
         published=article.published_iso,
         notion_page=notion_url,
         firestore_doc=firebase_doc_id[:12] if firebase_doc_id else None,
+        firestore_cleanup=cleanup_info,
     )
     return 0
 

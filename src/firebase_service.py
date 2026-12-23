@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import quote
@@ -22,6 +22,39 @@ COLLECTION_ARTICLES = "articles"
 DEFAULT_THUMBNAIL_MODE = "repo_static"
 MAX_WEBP_WIDTH = 1200
 WEBP_QUALITY = 80
+DEFAULT_RETENTION_DAYS = 180
+DEFAULT_FREE_LIMIT_MB = 1024.0        # Firebase Spark (Free) Firestore 1 GiB storage limit
+DEFAULT_CLEANUP_THRESHOLD_PCT = 80.0  # Trigger oldest-first cleanup above 80% usage
+INDEX_OVERHEAD_BYTES = 256            # Conservative Firestore per-document metadata + index overhead
+
+
+def estimate_document_bytes(doc_id: str, data: dict) -> int:
+    """Estimate Firestore storage size (bytes) including document name, fields, and index overhead."""
+    def _default(obj):
+        if isinstance(obj, datetime):
+            return obj.isoformat()
+        return str(obj)
+
+    payload_bytes = len(json.dumps(data or {}, ensure_ascii=False, default=_default).encode("utf-8"))
+    name_bytes = len(COLLECTION_ARTICLES) + 1 + len(doc_id) + 1 + 16
+    return name_bytes + payload_bytes + INDEX_OVERHEAD_BYTES
+
+
+def _to_utc_datetime(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if hasattr(value, "to_datetime"):
+        dt = value.to_datetime()
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
 
 
 def normalize_source_name(raw_source: str, link: str = "") -> str:
@@ -172,16 +205,21 @@ class FirebaseService:
         keywords: list[str],
         thumbnail_url: str | None = None,
         server_timestamp=None,
+        retention_days: int | None = None,
     ) -> dict:
+        now_utc = datetime.now(timezone.utc)
         if server_timestamp is None:
             try:
                 from firebase_admin import firestore as fb_firestore
 
                 server_timestamp = fb_firestore.SERVER_TIMESTAMP
             except Exception:
-                server_timestamp = datetime.now(timezone.utc)
+                server_timestamp = now_utc
 
-        published_at = article.published or datetime.now(timezone.utc)
+        days = retention_days if retention_days is not None else int(
+            os.getenv("RETENTION_DAYS", str(DEFAULT_RETENTION_DAYS))
+        )
+        published_at = article.published or now_utc
         return {
             "dedup_key": article.dedup_key,
             "title": article.title,
@@ -191,11 +229,125 @@ class FirebaseService:
             "source_url": article.link,
             "published_at": published_at,
             "created_at": server_timestamp,
+            "expires_at": now_utc + timedelta(days=days),
             "sentiment": result.sentiment,
             "matched_keywords": list(keywords),
             "thumbnail_url": thumbnail_url,
             "ai_model": result.model or "",
         }
+
+    def _delete_thumbnail_asset(self, dedup_key: str, thumbnail_url: str | None) -> None:
+        """Delete associated local static WebP or Firebase Storage blob when purging an article."""
+        if not thumbnail_url:
+            return
+        if thumbnail_url.startswith("/thumbnails/"):
+            target = self.static_dir / f"{dedup_key}.webp"
+            try:
+                if target.is_file():
+                    target.unlink()
+                    log.info("Deleted expired static thumbnail: %s", target.name)
+            except OSError as exc:
+                log.warning("Failed to delete static thumbnail %s: %s", target.name, exc)
+        elif self._bucket is not None and "firebasestorage.googleapis.com" in thumbnail_url:
+            try:
+                blob = self._bucket.blob(f"thumbnails/{dedup_key}.webp")
+                if blob.exists():
+                    blob.delete()
+                    log.info("Deleted expired Storage thumbnail: thumbnails/%s.webp", dedup_key)
+            except Exception as exc:
+                log.warning("Failed to delete Storage thumbnail for %s: %s", dedup_key[:12], exc)
+
+    @retry()
+    def enforce_retention_and_quota(
+        self,
+        retention_days: int | None = None,
+        free_limit_mb: float | None = None,
+        threshold_pct: float | None = None,
+        now: datetime | None = None,
+    ) -> dict:
+        """Enforce 180-day TTL and Firebase Spark 80% storage cap by deleting oldest docs first.
+
+        1. Delete any article whose saved timestamp (`created_at`, fallback `published_at`) is
+           older than `retention_days` (default 180 days), in oldest-first order.
+        2. Estimate remaining Firestore storage usage; if it exceeds `threshold_pct` (default 80%)
+           of `free_limit_mb` (default 1024 MB), sequentially delete oldest articles by `created_at`
+           until usage drops below the 80% threshold.
+        """
+        days = retention_days if retention_days is not None else int(
+            os.getenv("RETENTION_DAYS", str(DEFAULT_RETENTION_DAYS))
+        )
+        limit_mb = free_limit_mb if free_limit_mb is not None else float(
+            os.getenv("FIRESTORE_FREE_LIMIT_MB", str(DEFAULT_FREE_LIMIT_MB))
+        )
+        pct = threshold_pct if threshold_pct is not None else float(
+            os.getenv("FIRESTORE_CLEANUP_THRESHOLD_PCT", str(DEFAULT_CLEANUP_THRESHOLD_PCT))
+        )
+
+        now_utc = now or datetime.now(timezone.utc)
+        cutoff = now_utc - timedelta(days=days)
+        limit_bytes = int(limit_mb * 1024 * 1024)
+        threshold_bytes = int(limit_bytes * (pct / 100.0))
+
+        # Stream all articles and sort chronologically by saved timestamp (created_at, fallback published_at)
+        docs_info: list[tuple[datetime, str, dict, int, object]] = []
+        for snap in self._db.collection(COLLECTION_ARTICLES).stream():
+            data = snap.to_dict() or {}
+            saved_at = (
+                _to_utc_datetime(data.get("created_at"))
+                or _to_utc_datetime(data.get("published_at"))
+                or datetime.min.replace(tzinfo=timezone.utc)
+            )
+            size_bytes = estimate_document_bytes(snap.id, data)
+            docs_info.append((saved_at, snap.id, data, size_bytes, snap.reference))
+
+        docs_info.sort(key=lambda item: item[0])  # Oldest saved_at first
+
+        expired_deleted = 0
+        quota_deleted = 0
+        remaining: list[tuple[datetime, str, dict, int, object]] = []
+
+        # Phase 1: Delete articles older than retention_days (180 days) sequentially
+        for item in docs_info:
+            saved_at, doc_id, data, size_bytes, doc_ref = item
+            if saved_at < cutoff:
+                doc_ref.delete()
+                self._delete_thumbnail_asset(doc_id, data.get("thumbnail_url"))
+                expired_deleted += 1
+                log.info("Purged expired article (>%dd, saved=%s): %s", days, saved_at.isoformat(), doc_id[:12])
+            else:
+                remaining.append(item)
+
+        # Phase 2: If estimated storage exceeds 80% of free limit, sequentially delete oldest saved articles
+        total_bytes = sum(item[3] for item in remaining)
+        idx = 0
+        while total_bytes > threshold_bytes and idx < len(remaining):
+            saved_at, doc_id, data, size_bytes, doc_ref = remaining[idx]
+            doc_ref.delete()
+            self._delete_thumbnail_asset(doc_id, data.get("thumbnail_url"))
+            total_bytes -= size_bytes
+            quota_deleted += 1
+            idx += 1
+            log.warning(
+                "Storage >%.0f%% cap → purged oldest article (saved=%s): %s",
+                pct, saved_at.isoformat(), doc_id[:12],
+            )
+
+        remaining_count = len(remaining) - idx
+        usage_pct = (total_bytes / limit_bytes * 100.0) if limit_bytes > 0 else 0.0
+        summary = {
+            "expired_deleted": expired_deleted,
+            "quota_deleted": quota_deleted,
+            "remaining_docs": remaining_count,
+            "estimated_mb": round(total_bytes / (1024 * 1024), 4),
+            "usage_pct": round(usage_pct, 4),
+        }
+        log.info(
+            "Firestore retention/quota check: expired_deleted=%d, quota_deleted=%d, "
+            "remaining=%d docs, est_storage=%.4f MB / %.0f MB (%.4f%%)",
+            expired_deleted, quota_deleted, remaining_count,
+            summary["estimated_mb"], limit_mb, summary["usage_pct"],
+        )
+        return summary
 
     @retry()
     def save_article(

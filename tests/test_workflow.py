@@ -276,3 +276,82 @@ class TestFirebaseService:
         assert normalize_source_name("GeekNews - 개발", "https://news.hada.io/1") == "GeekNews"
         assert normalize_source_name("AI News | TechCrunch", "https://techcrunch.com/1") == "TechCrunch AI"
         assert extract_summary_lines("- one\n- two\n- three\n- four") == ["one", "two", "three"]
+
+    def test_retention_deletes_articles_older_than_180_days_in_order(self, tmp_path):
+        from datetime import timedelta
+
+        now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+        deleted_order: list[str] = []
+
+        def make_snap(doc_id: str, days_ago: int, thumb: str | None = None):
+            snap = MagicMock()
+            snap.id = doc_id
+            snap.to_dict.return_value = {
+                "dedup_key": doc_id,
+                "title": f"Article {doc_id}",
+                "created_at": now - timedelta(days=days_ago),
+                "thumbnail_url": thumb,
+            }
+            snap.reference.delete.side_effect = lambda: deleted_order.append(doc_id)
+            return snap
+
+        # Create a static thumbnail file for an expired article to verify asset cleanup too
+        expired_thumb = tmp_path / "old-200.webp"
+        expired_thumb.write_bytes(b"fake-webp")
+
+        db = MagicMock()
+        db.collection.return_value.stream.return_value = [
+            make_snap("fresh-10", 10),
+            make_snap("old-185", 185),
+            make_snap("old-200", 200, "/thumbnails/old-200.webp"),
+            make_snap("edge-179", 179),
+        ]
+
+        svc = FirebaseService(static_dir=tmp_path, db=db)
+        stats = svc.enforce_retention_and_quota(retention_days=180, free_limit_mb=1024, threshold_pct=80, now=now)
+
+        assert deleted_order == ["old-200", "old-185"]  # Oldest deleted first
+        assert not expired_thumb.exists()               # Static thumbnail deleted too
+        assert stats["expired_deleted"] == 2
+        assert stats["quota_deleted"] == 0
+        assert stats["remaining_docs"] == 2
+
+    def test_quota_80_percent_cap_purges_oldest_saved_articles_sequentially(self):
+        from datetime import timedelta
+
+        now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+        deleted_order: list[str] = []
+        big_body = "A" * 6000  # ~6 KB per doc
+
+        def make_snap(doc_id: str, hours_ago: int):
+            snap = MagicMock()
+            snap.id = doc_id
+            snap.to_dict.return_value = {
+                "dedup_key": doc_id,
+                "title": f"Doc {doc_id}",
+                "summary_text": big_body,
+                "created_at": now - timedelta(hours=hours_ago),
+            }
+            snap.reference.delete.side_effect = lambda: deleted_order.append(doc_id)
+            return snap
+
+        # 4 docs * ~6.3 KB = ~25.2 KB. Set free limit to 0.02 MB (~20.9 KB) -> 80% threshold = ~16.7 KB.
+        # Oldest 2 docs must be deleted sequentially so remaining 2 docs (~12.6 KB) fall under 80%.
+        db = MagicMock()
+        db.collection.return_value.stream.return_value = [
+            make_snap("newest-1h", 1),
+            make_snap("oldest-40h", 40),
+            make_snap("mid-10h", 10),
+            make_snap("older-30h", 30),
+        ]
+
+        svc = FirebaseService(db=db)
+        stats = svc.enforce_retention_and_quota(
+            retention_days=180, free_limit_mb=0.02, threshold_pct=80, now=now
+        )
+
+        assert deleted_order == ["oldest-40h", "older-30h"]
+        assert stats["expired_deleted"] == 0
+        assert stats["quota_deleted"] == 2
+        assert stats["remaining_docs"] == 2
+        assert stats["usage_pct"] <= 80.0
