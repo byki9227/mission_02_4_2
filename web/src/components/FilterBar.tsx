@@ -47,16 +47,22 @@ export function FilterBar({
       aria-label="필터"
       className="mb-4 rounded-2xl border border-slate-200/80 bg-white/85 p-2.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/75 mobile-landscape:mb-3 mobile-landscape:p-2 sm:mb-6 sm:p-3.5"
     >
-      {/* Mobile Portrait & Mobile Landscape: single horizontal scroll row for zero vertical bloat */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5 sm:flex-wrap sm:overflow-visible mobile-landscape:flex-nowrap mobile-landscape:overflow-x-auto">
-          <div className="flex shrink-0 items-center gap-1.5" role="group" aria-label="감성 필터">
+      {/* Mobile Portrait: clean 2-row grid (Row 1 = Sentiment 4 cols, Row 2 = Source 3 cols) so nothing is clipped.
+          Mobile Landscape & Tablet/Desktop (sm+): single horizontal row. */}
+      <div className="flex flex-col gap-2 mobile-landscape:flex-row mobile-landscape:items-center mobile-landscape:justify-between sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 mobile-landscape:flex-row mobile-landscape:items-center mobile-landscape:gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+          {/* Row 1 on Mobile Portrait: 4 sentiment pills */}
+          <div
+            className="grid grid-cols-4 gap-1.5 mobile-landscape:flex mobile-landscape:items-center sm:flex sm:items-center"
+            role="group"
+            aria-label="감성 필터"
+          >
             {SENTIMENTS.map((item) => (
               <button
                 key={item}
                 type="button"
                 onClick={() => onSentimentChange(item)}
-                className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-semibold transition active:scale-95 mobile-landscape:px-3 mobile-landscape:py-1 sm:px-3 sm:py-1.5 ${sentimentPillClasses(
+                className={`rounded-full px-2.5 py-2 text-center text-xs font-semibold transition active:scale-95 mobile-landscape:px-3 mobile-landscape:py-1 sm:px-3 sm:py-1.5 ${sentimentPillClasses(
                   item,
                   sentiment === item
                 )}`}
@@ -66,9 +72,14 @@ export function FilterBar({
             ))}
           </div>
 
-          <span className="mx-1 h-4 w-px shrink-0 bg-slate-200 dark:bg-slate-700" />
+          <span className="hidden h-4 w-px shrink-0 bg-slate-200 dark:bg-slate-700 mobile-landscape:inline-block sm:inline-block" />
 
-          <div className="flex shrink-0 items-center gap-1.5" role="group" aria-label="출처 필터">
+          {/* Row 2 on Mobile Portrait: 3 source chips */}
+          <div
+            className="grid grid-cols-3 gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80 mobile-landscape:flex mobile-landscape:items-center mobile-landscape:border-t-0 mobile-landscape:pt-0 sm:flex sm:items-center sm:border-t-0 sm:pt-0"
+            role="group"
+            aria-label="출처 필터"
+          >
             {SOURCES.map((src) => {
               const active = sourceName === src;
               return (
@@ -76,7 +87,7 @@ export function FilterBar({
                   key={src}
                   type="button"
                   onClick={() => onSourceChange(src)}
-                  className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-medium transition active:scale-95 mobile-landscape:px-3 mobile-landscape:py-1 sm:px-3 sm:py-1.5 ${
+                  className={`truncate rounded-full px-2.5 py-2 text-center text-xs font-medium transition active:scale-95 mobile-landscape:px-3 mobile-landscape:py-1 sm:px-3 sm:py-1.5 ${
                     active
                       ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300 dark:bg-indigo-950/80 dark:text-indigo-300 dark:ring-indigo-700"
                       : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
