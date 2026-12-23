@@ -22,6 +22,7 @@ export function getFirebaseDb(): Firestore | null {
   if (!isFirebaseConfigured()) return null;
   if (cachedDb) return cachedDb;
   cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-  cachedDb = getFirestore(cachedApp);
+  const databaseId = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID?.trim() || "(default)";
+  cachedDb = getFirestore(cachedApp, databaseId);
   return cachedDb;
 }

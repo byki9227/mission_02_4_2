@@ -40,6 +40,7 @@ jobs:
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+          FIREBASE_DATABASE_ID: 'byki9227'
           ENABLE_NOTION_SYNC: 'true'
           ENABLE_FIREBASE_SYNC: 'true'
           THUMBNAIL_STORAGE_MODE: 'repo_static'

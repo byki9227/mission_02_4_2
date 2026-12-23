@@ -83,6 +83,7 @@ class FirebaseService:
         storage_bucket: str | None = None,
         thumbnail_mode: str | None = None,
         static_dir: Path | None = None,
+        database_id: str | None = None,
         db=None,
         bucket=None,
     ):
@@ -90,6 +91,7 @@ class FirebaseService:
             thumbnail_mode or os.getenv("THUMBNAIL_STORAGE_MODE") or DEFAULT_THUMBNAIL_MODE
         ).strip().lower()
         self.storage_bucket_name = (storage_bucket or os.getenv("FIREBASE_STORAGE_BUCKET") or "").strip()
+        self.database_id = (database_id or os.getenv("FIREBASE_DATABASE_ID") or "(default)").strip()
         root = Path(__file__).resolve().parent.parent
         self.static_dir = static_dir or (root / "web" / "public" / "thumbnails")
         self._db = db
@@ -110,7 +112,8 @@ class FirebaseService:
                 cred = credentials.Certificate(sa_info)
                 app = firebase_admin.initialize_app(cred, options=options, name=app_name)
 
-            self._db = firestore.client(app=app)
+            self._db = firestore.client(app=app, database_id=self.database_id)
+            log.info("Connected to Firestore database: %s", self.database_id)
             if self.thumbnail_mode == "firebase_storage" and self.storage_bucket_name and self._bucket is None:
                 from firebase_admin import storage
 
