@@ -7,7 +7,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.ai_service import AIService, DEFAULT_TEXT_MODELS, parse_summary_response
+from src.ai_service import AIService, DEFAULT_TEXT_MODELS, SummaryResult, parse_summary_response
+from src.firebase_service import (
+    FirebaseService,
+    compress_to_webp,
+    extract_summary_lines,
+    normalize_source_name,
+)
 from src.notion_service import NotionService
 from src.rss_fetcher import Article, filter_and_sort, make_dedup_key, matches_topic
 from src.utils import RetryExhaustedError, mask_secrets, retry
@@ -212,3 +218,61 @@ class TestParseSummary:
         r = AIService("unused", client=client).summarize(make_article("AI", "https://e.com/y"))
         assert client.models.generate_content.call_count == 1
         assert r.summary.count("\n") == 2
+
+
+# 5. Firebase Admin writer + WebP thumbnail compression -------------------------
+class TestFirebaseService:
+    def test_compress_to_webp_resizes_large_image(self):
+        import io
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1600, 900), color=(30, 80, 180)).save(buf, format="PNG")
+        webp_bytes = compress_to_webp(buf.getvalue(), max_width=1200, quality=80)
+        with Image.open(io.BytesIO(webp_bytes)) as out:
+            assert out.format == "WEBP"
+            assert out.width == 1200
+            assert out.height == 675
+
+    def test_store_thumbnail_repo_static_mode(self, tmp_path):
+        import io
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (400, 225), color=(10, 20, 30)).save(buf, format="PNG")
+        svc = FirebaseService(thumbnail_mode="repo_static", static_dir=tmp_path, db=MagicMock())
+        url = svc.store_thumbnail(buf.getvalue(), "abc123")
+        assert url == "/thumbnails/abc123.webp"
+        assert (tmp_path / "abc123.webp").is_file()
+
+    def test_save_article_uses_dedup_key_as_document_id_and_schema(self):
+        db = MagicMock()
+        doc_ref = MagicMock()
+        db.collection.return_value.document.return_value = doc_ref
+        svc = FirebaseService(db=db)
+
+        article = make_article("AI News", "https://news.hada.io/topic?id=1", guid="g-1")
+        result = SummaryResult(
+            summary="- 첫째\n- 둘째\n- 셋째",
+            sentiment="긍정",
+            image_prompt="tech",
+            model="gemini-3.5-flash-lite",
+        )
+        doc_id = svc.save_article(article, result, ["AI", "LLM"], thumbnail_url="/thumbnails/x.webp")
+
+        assert doc_id == article.dedup_key
+        db.collection.assert_called_with("articles")
+        db.collection.return_value.document.assert_called_with(article.dedup_key)
+        saved_payload = doc_ref.set.call_args.args[0]
+        assert saved_payload["dedup_key"] == article.dedup_key
+        assert saved_payload["summary_lines"] == ["첫째", "둘째", "셋째"]
+        assert saved_payload["source_name"] == "GeekNews"
+        assert saved_payload["sentiment"] == "긍정"
+        assert saved_payload["matched_keywords"] == ["AI", "LLM"]
+        assert saved_payload["thumbnail_url"] == "/thumbnails/x.webp"
+        assert saved_payload["ai_model"] == "gemini-3.5-flash-lite"
+
+    def test_source_name_and_summary_lines_helpers(self):
+        assert normalize_source_name("GeekNews - 개발", "https://news.hada.io/1") == "GeekNews"
+        assert normalize_source_name("AI News | TechCrunch", "https://techcrunch.com/1") == "TechCrunch AI"
+        assert extract_summary_lines("- one\n- two\n- three\n- four") == ["one", "two", "three"]

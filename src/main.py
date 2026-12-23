@@ -1,7 +1,7 @@
-"""엔트리포인트: python -m src.main
+"""Entrypoint: python -m src.main
 
-[RSS 수집] → [키워드 필터 + 중복 검사] → [Gemini 요약/감성] → [썸네일] → [Notion 저장]
-종료 코드: 0 = 성공 또는 정상 스킵, 1 = 실패(재시도 상한 초과/설정 오류)
+[RSS Fetch] -> [Keyword Filter + Dedup] -> [Gemini Summary/Sentiment] -> [Thumbnail] -> [Notion / Firebase Sync]
+Exit codes: 0 = success or clean skip, 1 = failure (config error or retries exhausted)
 """
 from __future__ import annotations
 
@@ -14,17 +14,23 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .ai_service import AIService
+from .firebase_service import FirebaseService
 from .notion_service import NotionService
 from .rss_fetcher import fetch_articles, matched_keywords
 from .utils import RetryExhaustedError, mask_secrets, setup_logging
 
-REQUIRED_ENV = ("GEMINI_API_KEY", "NOTION_API_KEY", "NOTION_DATABASE_ID")
-
 log = logging.getLogger("main")
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() not in ("false", "0", "no", "off")
+
+
 def report(status: str, started: float, **fields) -> None:
-    """한눈에 보는 실행 결과 로그 + GitHub Actions Job Summary."""
+    """Structured console summary + GitHub Actions Job Summary."""
     elapsed = time.time() - started
     detail = " | ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
     line = f"RESULT status={status} | elapsed={elapsed:.1f}s" + (f" | {detail}" if detail else "")
@@ -41,7 +47,7 @@ def report(status: str, started: float, **fields) -> None:
 
 
 def load_env() -> None:
-    """환경 변수 로드 우선순위: 실제 환경 변수(GitHub Secrets) > .env.local > .env"""
+    """Env precedence: process env (GitHub Secrets) > .env.local > .env"""
     root = Path(__file__).resolve().parent.parent
     load_dotenv(root / ".env.local", override=False)
     load_dotenv(root / ".env", override=False)
@@ -53,35 +59,70 @@ def run() -> int:
     started = time.time()
     log.info("뉴스 요약 워크플로우 시작")
 
-    missing = [k for k in REQUIRED_ENV if not os.getenv(k)]
+    enable_notion = _env_flag("ENABLE_NOTION_SYNC", default=True)
+    enable_firebase = _env_flag(
+        "ENABLE_FIREBASE_SYNC",
+        default=bool(os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")),
+    )
+
+    if not enable_notion and not enable_firebase:
+        report("FAILED", started, step="config", reason="Notion과 Firebase 동기화가 모두 비활성화됨")
+        return 1
+
+    missing: list[str] = []
+    if not os.getenv("GEMINI_API_KEY"):
+        missing.append("GEMINI_API_KEY")
+    if enable_notion:
+        if not os.getenv("NOTION_API_KEY"):
+            missing.append("NOTION_API_KEY")
+        if not os.getenv("NOTION_DATABASE_ID"):
+            missing.append("NOTION_DATABASE_ID")
+    if enable_firebase and not os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON"):
+        missing.append("FIREBASE_SERVICE_ACCOUNT_JSON")
     if missing:
         report("FAILED", started, step="config", reason=f"환경 변수 누락: {', '.join(missing)}")
         return 1
 
-    # [2] RSS 수집 + [3] 키워드 필터
+    # [2] RSS fetch + [3] keyword filter
     try:
         candidates = fetch_articles()
-    except Exception as exc:  # 예상치 못한 오류
+    except Exception as exc:
         report("FAILED", started, step="rss", reason=f"{type(exc).__name__}: {exc}")
         return 1
     if not candidates:
         report("SKIPPED", started, step="rss", reason="조건에 맞는 기사 0건")
         return 0
 
-    # [3] 중복 검사
+    # [3] Deduplication against enabled target(s)
+    notion: NotionService | None = None
+    firebase: FirebaseService | None = None
     try:
-        notion = NotionService(os.environ["NOTION_API_KEY"], os.environ["NOTION_DATABASE_ID"])
-        article = notion.select_new_article(candidates)
+        if enable_notion:
+            notion = NotionService(os.environ["NOTION_API_KEY"], os.environ["NOTION_DATABASE_ID"])
+        if enable_firebase:
+            firebase = FirebaseService(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+
+        article = None
+        for cand in candidates:
+            in_notion = notion.exists(cand.dedup_key) if notion else True
+            in_firebase = firebase.exists(cand.dedup_key) if firebase else True
+            if in_notion and in_firebase:
+                log.info("이미 저장된 기사 스킵: %s", cand.title[:60])
+                continue
+            article = cand
+            break
     except Exception as exc:
-        report("FAILED", started, step="notion-dedup", reason=f"{type(exc).__name__}: {exc}")
+        report("FAILED", started, step="dedup", reason=f"{type(exc).__name__}: {exc}")
         return 1
+
     if article is None:
         report("SKIPPED", started, step="dedup", reason=f"후보 {len(candidates)}건 모두 이미 저장됨")
         return 0
-    log.info("선택된 기사: %s (%s) 키워드=%s", article.title, article.published_iso,
-             matched_keywords(f"{article.title} {article.summary}"))
 
-    # [4] 요약 + 감성 (1회 호출)
+    keywords = matched_keywords(f"{article.title} {article.summary}")
+    log.info("선택된 기사: %s (%s) 키워드=%s", article.title, article.published_iso, keywords)
+
+    # [4] Gemini summary + sentiment (6-model sequential fallback)
     try:
         ai = AIService(os.environ["GEMINI_API_KEY"])
         result = ai.summarize(article)
@@ -92,24 +133,58 @@ def run() -> int:
         report("FAILED", started, step="gemini-summary", title=article.title, reason=f"{type(exc).__name__}: {exc}")
         return 1
 
-    # [4-1] 썸네일 (보너스) — 실패해도 핵심 저장은 계속
-    file_upload_id = None
+    # [4-1] Thumbnail (bonus) — isolated so text summary sync always completes
+    image_bytes: bytes | None = None
+    notion_file_upload_id: str | None = None
+    firebase_thumbnail_url: str | None = None
     thumbnail_status = "skipped"
-    if os.getenv("ENABLE_THUMBNAIL", "true").lower() != "false":
+    if _env_flag("ENABLE_THUMBNAIL", default=True):
         try:
-            image = ai.generate_thumbnail(result.image_prompt)
-            file_upload_id = notion.upload_file(image, filename=f"thumb_{article.dedup_key[:12]}.png")
-            thumbnail_status = "ok"
+            image_bytes = ai.generate_thumbnail(result.image_prompt)
+            thumbnail_status = "generated"
         except Exception as exc:
             thumbnail_status = "failed"
-            log.warning("썸네일 단계 실패 → 텍스트만 저장 진행: %s", exc)
+            log.warning("썸네일 생성 실패 → 텍스트만 저장 진행: %s", exc)
 
-    # [5] Notion 저장
-    try:
-        page = notion.create_page(article, result.summary, result.sentiment, file_upload_id)
-    except Exception as exc:
-        report("FAILED", started, step="notion-save", title=article.title, reason=f"{type(exc).__name__}: {exc}")
-        return 1
+    if image_bytes:
+        if notion:
+            try:
+                notion_file_upload_id = notion.upload_file(
+                    image_bytes, filename=f"thumb_{article.dedup_key[:12]}.png"
+                )
+                thumbnail_status = "ok"
+            except Exception as exc:
+                log.warning("Notion 썸네일 업로드 실패 → 텍스트만 저장: %s", exc)
+        if firebase:
+            try:
+                firebase_thumbnail_url = firebase.store_thumbnail(image_bytes, article.dedup_key)
+                thumbnail_status = "ok"
+            except Exception as exc:
+                log.warning("Firebase 썸네일 저장 실패 → 텍스트만 저장: %s", exc)
+
+    # [5] Dual-Write: Notion & Firebase Firestore
+    notion_url: str | None = None
+    firebase_doc_id: str | None = None
+
+    if notion:
+        try:
+            if not notion.exists(article.dedup_key):
+                page = notion.create_page(article, result.summary, result.sentiment, notion_file_upload_id)
+                notion_url = page.get("url")
+            else:
+                log.info("Notion에는 이미 저장되어 있어 쓰기 생략")
+        except Exception as exc:
+            report("FAILED", started, step="notion-save", title=article.title, reason=f"{type(exc).__name__}: {exc}")
+            return 1
+
+    if firebase:
+        try:
+            firebase_doc_id = firebase.save_article(
+                article, result, keywords, thumbnail_url=firebase_thumbnail_url
+            )
+        except Exception as exc:
+            report("FAILED", started, step="firebase-save", title=article.title, reason=f"{type(exc).__name__}: {exc}")
+            return 1
 
     report(
         "SUCCESS", started,
@@ -118,7 +193,8 @@ def run() -> int:
         sentiment=result.sentiment,
         thumbnail=thumbnail_status,
         published=article.published_iso,
-        notion_page=page.get("url"),
+        notion_page=notion_url,
+        firestore_doc=firebase_doc_id[:12] if firebase_doc_id else None,
     )
     return 0
 

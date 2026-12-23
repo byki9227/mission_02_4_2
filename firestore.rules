@@ -1,0 +1,47 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structure
+// for the Daily AI News Briefing public web app (no user auth):
+//
+// Collection: articles
+// Document ID: {dedupKey} (deterministic hash/key for deduplication)
+// Access: Public read-only (non-PII curated news articles).
+//         All writes are performed exclusively by the backend
+//         GitHub Actions pipeline via the Firebase Admin SDK,
+//         which bypasses client-side security rules.
+// Fields (managed by backend Admin SDK):
+//   - title: string (required) - Article headline
+//   - summary: string (required) - AI-generated news summary
+//   - sentiment: string (required) - Sentiment classification (indexed)
+//   - source_name: string (required) - News publisher/source name (indexed)
+//   - published_at: timestamp (required) - Publication timestamp (indexed)
+//   - url: string (required) - Original article URL
+//   - thumbnail_url: string (optional) - Generated thumbnail image URL
+//   - dedup_key: string (required) - Deduplication identifier
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Public read-only access to published AI news briefing articles.
+    // Supports collection queries filtered by `sentiment`, `source_name`,
+    // and ordered by `published_at`.
+    // Subcollections under `articles/{dedupKey}` are not matched here and
+    // remain denied by default.
+    match /articles/{dedupKey} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Default deny: block all read and write access to any other
+    // collections, documents, or subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

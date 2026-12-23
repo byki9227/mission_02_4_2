@@ -2,20 +2,20 @@ name: Daily News Summary
 
 on:
   schedule:
-    - cron: '0 0 * * *'   # 매일 00:00 UTC = 09:00 KST
-  workflow_dispatch:       # 수동 실행
+    - cron: '0 0 * * *'   # Daily 00:00 UTC = 09:00 KST
+  workflow_dispatch:       # Manual trigger
 
-concurrency:               # 중복 실행 방지
+concurrency:
   group: daily-news
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write          # Needed only when THUMBNAIL_STORAGE_MODE=repo_static commits webp thumbnails
 
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10    # 무한 대기 방지
+    timeout-minutes: 10
     env:
       TZ: Asia/Seoul
       PYTHONUNBUFFERED: '1'
@@ -38,4 +38,19 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+          ENABLE_NOTION_SYNC: 'true'
+          ENABLE_FIREBASE_SYNC: 'true'
+          THUMBNAIL_STORAGE_MODE: 'repo_static'
         run: python -m src.main
+
+      - name: Commit generated static WebP thumbnails (if any)
+        run: |
+          if [ -d "web/public/thumbnails" ] && [ -n "$(git status --porcelain web/public/thumbnails)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add web/public/thumbnails
+            git commit -m "chore: add generated WebP news thumbnail"
+            git push
+          fi

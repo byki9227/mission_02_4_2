@@ -21,7 +21,8 @@
 | 요약 + 감성 분석 | **Google Gemini API** 6개 모델 순차 폴백 (`gemini-3.5-flash-lite` 기본 → `gemini-3.1-flash-lite` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-4-hydrogen`, Structured Output JSON) |
 | 썸네일 생성 | **Google Gemini API** `gemini-3.1-flash-lite-image` (1K, 16:9) |
 | 저장 도구 | **Notion** (Notion API + File Upload API) |
-| 테스트 | `pytest` (33개 단위 테스트) |
+| 테스트 | `pytest` (37개 단위 테스트) + Next.js TypeScript 빌드 검증 |
+| 퍼블릭 웹 로비 (`/web`) | **Next.js (App Router, TypeScript, Tailwind CSS)** + **Cloud Firestore** (로그인 없는 공개 읽기 전용) |
 
 ## 2. 작업 과정 요약
 
@@ -87,19 +88,45 @@ pytest                            # 단위 테스트
 python -m src.main                # 1회 실행
 ```
 
-GitHub Actions: `Settings → Secrets and variables → Actions`에 `GEMINI_API_KEY`, `NOTION_API_KEY`, `NOTION_DATABASE_ID` 등록 → `Actions → Daily News Summary → Run workflow`
+GitHub Actions: `Settings → Secrets and variables → Actions`에 `GEMINI_API_KEY`, `NOTION_API_KEY`, `NOTION_DATABASE_ID`, `FIREBASE_SERVICE_ACCOUNT_JSON` (선택: `FIREBASE_STORAGE_BUCKET`) 등록 → `Actions → Daily News Summary → Run workflow`
 
-## 8. 폴더 구조
+## 8. Firebase 백엔드 및 퍼블릭 웹 로비 (`/web`) 실행 · 배포
+
+### 8-1. 로컬 MVP 웹 앱 실행 (`http://localhost:3000`)
+```bash
+cd web
+copy .env.local.example .env.local   # NEXT_PUBLIC_FIREBASE_* 값 입력
+npm install
+npm run dev
+```
+
+### 8-2. Firebase Console & Firestore 규칙/인덱스 배포
+1. Firebase 콘솔 → **Firestore Database** 생성 (프로덕션 모드).
+2. 프로젝트 루트에서 보안 규칙과 복합 인덱스 배포:
+   ```bash
+   npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project <PROJECT_ID>
+   ```
+   - `firestore.rules`: `articles/{dedupKey}` 공개 읽기 전용(`allow read: if true; allow write: if false;`), 그 외 모든 경로 차단.
+   - 쓰기는 GitHub Actions에서 **Firebase Admin SDK**(`FIREBASE_SERVICE_ACCOUNT_JSON`)로만 수행합니다.
+
+### 8-3. 배포 (Vercel / Firebase Hosting)
+- **Vercel**: Root Directory를 `web`으로 지정하고 `NEXT_PUBLIC_FIREBASE_*` 환경 변수 7개 등록 후 배포.
+- **Firebase Hosting**: `web`에서 `npm run build` 후 Firebase App Hosting 또는 Hosting으로 배포.
+
+## 9. 폴더 구조
 
 ```
 .
-├── .github/workflows/daily_news.yml   # 스케줄 트리거
+├── .github/workflows/daily_news.yml   # 스케줄 트리거 (Notion + Firestore 듀얼 라이트)
+├── firestore.rules · firestore.indexes.json · firebase.json
 ├── src/
-│   ├── main.py            # 전체 흐름 제어 + 결과 로그
-│   ├── rss_fetcher.py     # RSS 수집, 키워드 필터, 중복 키
-│   ├── ai_service.py      # Gemini 요약/감성/썸네일
-│   ├── notion_service.py  # 중복 조회, 파일 업로드, 페이지 저장
-│   └── utils.py           # 재시도 데코레이터, 로그 마스킹
+│   ├── main.py                # 전체 흐름 제어 + 듀얼 라이트
+│   ├── rss_fetcher.py         # RSS 수집, 키워드 필터, 중복 키
+│   ├── ai_service.py          # Gemini 6개 모델 순차 폴백 + 썸네일
+│   ├── notion_service.py      # Notion 중복 조회, 파일 업로드, 페이지 저장
+│   ├── firebase_service.py    # Firestore Admin 쓰기 + WebP 썸네일 압축/저장
+│   └── utils.py               # 재시도 데코레이터, 로그 마스킹
+├── web/                       # Next.js 퍼블릭 뉴스 브리핑 로비 (로그인 없음)
 ├── tests/test_workflow.py
 ├── README.md · 워크플로우설명.md · 워크플로우구조.png · 노션DB저장결과.png
 └── 코랩세션리포트.md

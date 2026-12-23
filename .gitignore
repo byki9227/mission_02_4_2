@@ -1,7 +1,15 @@
-# 비밀 정보
+# Secrets & local env files
 .env
 .env.*
+web/.env
+web/.env.*
 !.env.example
+!web/.env.local.example
+
+# Firebase service account credentials
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
 
 # Python
 __pycache__/
@@ -10,7 +18,12 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# 임시 생성 이미지 (제출용 스크린샷은 예외)
+# Node / Next.js
+web/node_modules/
+web/.next/
+web/out/
+
+# Temporary generated images (keep submission screenshots and static webp thumbnails)
 *.png
 !워크플로우구조.png
 !노션DB저장결과.png
